@@ -47,6 +47,31 @@
   # retarget each generation; config.json caches the stable path, the symlink
   # follows the store.
   lemonadeBackendBin = name: "/etc/lemonade/backends/${name}";
+
+  # lemond prepends its bundled TheRock ROCm runtime
+  # (~/.cache/lemonade/bin/therock/<gfx>/lib) to every GPU backend child's
+  # LD_LIBRARY_PATH at spawn time. TheRock's hipBLAS/rocBLAS shadow nix's clr
+  # libs (LD_LIBRARY_PATH beats rpath) and drag in libatomic.so.1, which is not
+  # in the nix closure — so the loader aborts sd-server with exit 127. lemond
+  # routes the child's stderr to /dev/null, hence the failure is silent in the
+  # journal. Our sd-server is fully self-contained via rpath, so strip any
+  # TheRock entry out of LD_LIBRARY_PATH before exec'ing it. llamacpp is
+  # unaffected (its ggml-hip path never loads TheRock's rocBLAS), so only the
+  # ROCm sd-cpp backend needs this shim.
+  sdcppRocmWrapped = pkgs.writeShellScriptBin "sd-server" ''
+    if [ -n "''${LD_LIBRARY_PATH:-}" ]; then
+      new=""
+      IFS=':' read -ra parts <<< "$LD_LIBRARY_PATH"
+      for p in "''${parts[@]}"; do
+        case "$p" in
+          */therock/*) ;;
+          *) new="''${new:+$new:}$p" ;;
+        esac
+      done
+      export LD_LIBRARY_PATH="$new"
+    fi
+    exec ${pkgs.stable-diffusion-cpp-rocm}/bin/sd-server "$@"
+  '';
   lemonadeBackendEtc =
     optionalAttrs cfg.enableLemonade {
       "lemonade/backends/llamacpp-cpu".source = "${pkgs.llama-cpp}/bin/llama-server";
@@ -59,7 +84,7 @@
       "lemonade/backends/llamacpp-rocm".source = "${pkgs.llama-cpp-rocm}/bin/llama-server";
     }
     // optionalAttrs (cfg.enableROCm && cfg.enableImageGen) {
-      "lemonade/backends/sdcpp-rocm".source = "${pkgs.stable-diffusion-cpp-rocm}/bin/sd-server";
+      "lemonade/backends/sdcpp-rocm".source = "${sdcppRocmWrapped}/bin/sd-server";
     }
     // optionalAttrs cfg.enableVulkan {
       "lemonade/backends/llamacpp-vulkan".source = "${pkgs.llama-cpp-vulkan}/bin/llama-server";
