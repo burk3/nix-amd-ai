@@ -30,10 +30,27 @@
     ln -sf ${pkgs.xrt-plugin-amdxdna}/opt/xilinx/xrt/lib/libxrt_driver_xdna* $out/lib/
   '';
 
+  # lemond prepends its bundled TheRock ROCm runtime
+  # (~/.cache/lemonade/bin/therock/<gfx>/lib) to the front of every GPU backend
+  # child's LD_LIBRARY_PATH, so the backends actually run on TheRock's libs, not
+  # nix's clr. TheRock's rocBLAS — pulled in by the sd-cpp image backend — needs
+  # libatomic.so.1, which isn't in the nix closure; without it the loader aborts
+  # sd-server with exit 127 (and lemond sends the child's stderr to /dev/null,
+  # so it fails silently). Expose just libatomic.so.1 so TheRock's rocBLAS
+  # resolves it. Only a single symlink — keeping the rest of gcc.cc.lib (its
+  # libstdc++ / libgomp) off LD_LIBRARY_PATH so it can't shadow a backend's own
+  # rpath copies. llamacpp already runs on TheRock fine; its ggml-hip path just
+  # never loads rocBLAS, which is why only sd-cpp tripped on this.
+  therockLibatomic = pkgs.runCommand "therock-libatomic" {} ''
+    mkdir -p $out/lib
+    ln -s ${pkgs.gcc.cc.lib}/lib/libatomic.so.1 $out/lib/libatomic.so.1
+  '';
+
   # XRT (NPU) libs only present when enableNPU; ROCm libs trail them.
   ldLibraryPath = concatStringsSep ":" (
     optional cfg.enableNPU "${xrt-combined}/lib"
     ++ optional cfg.enableROCm "${pkgs.rocmPackages.clr}/lib"
+    ++ optional (cfg.enableROCm && cfg.enableImageGen) "${therockLibatomic}/lib"
   );
 
   pathList =
